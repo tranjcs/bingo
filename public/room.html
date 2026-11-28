@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Event Bingo</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="wrap">
+    <div class="topbar">
+      <h1 id="title">Event Bingo</h1>
+      <span class="pill" id="codePill"></span>
+    </div>
+
+    <section class="card hidden" id="joinBox">
+      <h2>Join the game</h2>
+      <p class="muted" id="joinInfo"></p>
+      <form id="joinForm">
+        <label for="name">Your name</label>
+        <input id="name" type="text" maxlength="30" autocomplete="nickname" required placeholder="So others know who's winning">
+        <button class="btn block" type="submit">Get my card</button>
+        <p class="error" id="joinErr"></p>
+      </form>
+    </section>
+
+    <section class="card hidden" id="missing">
+      <h2>Room not found</h2>
+      <p class="muted">Check the code with your host.</p>
+      <a class="btn" href="/">Enter a code</a>
+    </section>
+
+    <div id="game" class="hidden">
+      <nav class="tabs">
+        <button data-tab="card" class="active">My card</button>
+        <button data-tab="photos">Photos</button>
+        <button data-tab="winners">Winners <span class="badge hidden" id="winBadge"></span></button>
+      </nav>
+
+      <section data-panel="card">
+        <p class="warn hidden" id="ended">The host has ended the game. Photos are frozen.</p>
+        <div class="status" id="status"></div>
+        <div class="board" id="board"></div>
+        <p class="hint" id="hello"></p>
+      </section>
+
+      <section data-panel="photos" class="hidden">
+        <div class="feed" id="feed"></div>
+        <p class="hint" id="feedEmpty">No photos yet — be the first!</p>
+      </section>
+
+      <section data-panel="winners" class="hidden">
+        <div id="leaderboard"></div>
+      </section>
+    </div>
+  </main>
+
+  <input type="file" id="camInput" accept="image/*" capture="environment" hidden>
+  <input type="file" id="libInput" accept="image/*" hidden>
+
+  <script src="/common.js"></script>
+  <script>
+    const code = location.pathname.split('/').pop().toUpperCase();
+    const KEY = `player:${code}`;
+    let me = store(KEY);
+    let state = null;
+    let room = null;
+    let pendingIdx = null;
+    let seenWinners = null;
+
+    $('#codePill').textContent = code;
+    const headers = () => ({ 'x-player-token': me && me.token });
+
+    async function boot() {
+      try {
+        room = await api('GET', `/api/rooms/${code}`);
+      } catch (_) {
+        $('#missing').classList.remove('hidden');
+        return;
+      }
+      setTitle(room.title);
+      if (!me) return showJoin();
+      try {
+        await refresh();
+        startGame();
+      } catch (err) {
+        if (err.status === 401) { store(KEY, null); me = null; showJoin(); }
+        else toast(err.message, 'err');
+      }
+    }
+
+    function setTitle(t) { $('#title').textContent = t; document.title = `${t} · Bingo`; }
+
+    function showJoin() {
+      $('#joinBox').classList.remove('hidden');
+      $('#joinInfo').textContent = room.locked
+        ? 'This game has ended.'
+        : `${room.size}×${room.size} card · ${room.playerCount} player${room.playerCount === 1 ? '' : 's'} so far. Take a photo of each event to mark it.`;
+      $('#joinForm').onsubmit = async (e) => {
+        e.preventDefault();
+        $('#joinErr').textContent = '';
+        try {
+          const r = await api('POST', `/api/rooms/${code}/join`, { name: $('#name').value });
+          me = { token: r.token, id: r.playerId };
+          store(KEY, me);
+          $('#joinBox').classList.add('hidden');
+          await refresh();
+          startGame();
+        } catch (err) { $('#joinErr').textContent = err.message; }
+      };
+    }
+
+    let started = false;
+    function startGame() {
+      if (started) return;
+      started = true;
+      $('#game').classList.remove('hidden');
+      document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+      connectStream(code, {
+        update: (d) => {
+          if (d.reason === 'kick' && d.playerId === me.id) { store(KEY, null); location.reload(); return; }
+          if (d.reason === 'reject' && d.playerId === me.id) toast('The host removed one of your photos.', 'err');
+          scheduleRefresh();
+        },
+        winner: (w) => {
+          scheduleRefresh();
+          if (w.playerId === me.id) celebrate(w);
+          else toast(`${TIER[w.tier].emoji} ${w.name} got ${TIER[w.tier].label} — ${ordinal(w.place)}!`, 'win');
+        },
+      });
+      // Catch up after the phone wakes up.
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleRefresh(); });
+    }
+
+    let refreshTimer;
+    function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => refresh().catch(onErr), 150); }
+    function onErr(err) {
+      if (err.status === 401) { store(KEY, null); location.reload(); } else toast(err.message, 'err');
+    }
+
+    async function refresh() {
+      state = await api('GET', `/api/rooms/${code}/me`, undefined, headers());
+      room = state.room;
+      setTitle(room.title);
+      renderBoard();
+      renderStatus();
+      renderLeaderboard($('#leaderboard'), room.winners, room.prizesPerTier, me.id);
+      const totalWins = Object.values(room.winners).reduce((n, l) => n + l.length, 0);
+      if (seenWinners !== null && totalWins > seenWinners && currentTab !== 'winners') {
+        $('#winBadge').textContent = totalWins - seenWinners;
+        $('#winBadge').classList.remove('hidden');
+      }
+      if (seenWinners === null || currentTab === 'winners') seenWinners = totalWins;
+      $('#ended').classList.toggle('hidden', !room.locked);
+      $('#hello').textContent = `Playing as ${state.player.name}. Tap a square to snap or upload its photo.`;
+      if (currentTab === 'photos') loadFeed();
+    }
+
+    function renderStatus() {
+      const p = state.progress;
+      $('#status').innerHTML = [
+        `<div class="chip"><b>${p.marked}/${p.total}</b>squares</div>`,
+        ...TIERS.map((t) => `<div class="chip ${p.tiers[t.key] ? 'done' : ''}"><b>${p.tiers[t.key] ? '✓' : t.emoji}</b>${t.short}</div>`),
+      ].join('');
+    }
+
+    function renderBoard() {
+      const board = $('#board');
+      board.style.cssText = `--n:${room.size}`;
+      const winCells = new Set(state.progress.completedLines.flat());
+      board.innerHTML = state.cells.map((c) => {
+        const cls = ['cell', c.free ? 'free' : '', c.photo ? 'marked' : '', winCells.has(c.idx) ? 'win' : ''].join(' ');
+        const inner = c.photo
+          ? `<img src="${esc(c.photo)}" alt="" loading="lazy"><span class="label">${esc(c.text)}</span>`
+          : `<span>${esc(c.text)}</span>`;
+        return `<button class="${cls}" data-idx="${c.idx}" ${c.free ? 'tabindex="-1"' : ''}>${inner}</button>`;
+      }).join('');
+      board.querySelectorAll('.cell:not(.free)').forEach((el) => (el.onclick = () => onCell(Number(el.dataset.idx))));
+    }
+
+    function onCell(idx) {
+      const c = state.cells[idx];
+      if (c.photo) {
+        const actions = room.locked ? [] : [
+          { label: 'Retake', onClick: () => pickPhoto(idx) },
+          { label: 'Remove', kind: 'danger', onClick: () => unmark(idx) },
+        ];
+        return lightbox(c.photo, esc(c.text), actions);
+      }
+      if (room.locked) return toast('The game has ended.');
+      pickPhoto(idx);
+    }
+
+    function pickPhoto(idx) {
+      pendingIdx = idx;
+      const c = state.cells[idx];
+      const wrap = document.createElement('div');
+      wrap.className = 'modal';
+      wrap.innerHTML = `<div class="box">
+        <p class="muted" style="margin-top:0">Photo for</p>
+        <h2 style="font-size:1.3rem">${esc(c.text)}</h2>
+        <button class="btn block" id="takeBtn">📷 Take a photo</button>
+        <button class="btn block ghost" id="libBtn">🖼️ Upload from library</button>
+        <button class="btn block ghost" id="cancelBtn">Cancel</button>
+      </div>`;
+      document.body.appendChild(wrap);
+      const close = () => wrap.remove();
+      wrap.onclick = (e) => { if (e.target === wrap) close(); };
+      $('#takeBtn', wrap).onclick = () => { close(); $('#camInput').click(); };
+      $('#libBtn', wrap).onclick = () => { close(); $('#libInput').click(); };
+      $('#cancelBtn', wrap).onclick = close;
+    }
+
+    for (const input of [$('#camInput'), $('#libInput')]) {
+      input.onchange = async () => {
+        const file = input.files[0];
+        input.value = '';
+        if (!file || pendingIdx === null) return;
+        const idx = pendingIdx;
+        pendingIdx = null;
+        const cellEl = $(`.cell[data-idx="${idx}"]`);
+        cellEl && cellEl.classList.add('uploading');
+        try {
+          const blob = await compressImage(file);
+          const fd = new FormData();
+          fd.append('photo', blob, file.name || 'photo.jpg');
+          await api('POST', `/api/rooms/${code}/cells/${idx}`, fd, headers());
+          await refresh();
+        } catch (err) {
+          cellEl && cellEl.classList.remove('uploading');
+          onErr(err);
+        }
+      };
+    }
+
+    async function unmark(idx) {
+      try {
+        await api('DELETE', `/api/rooms/${code}/cells/${idx}`, undefined, headers());
+        await refresh();
+      } catch (err) { onErr(err); }
+    }
+
+    function celebrate(w) {
+      confetti(3500);
+      const t = TIER[w.tier];
+      const prize = w.place <= room.prizesPerTier;
+      const wrap = document.createElement('div');
+      wrap.className = 'modal';
+      wrap.innerHTML = `<div class="box">
+        <div class="big">${t.emoji}</div>
+        <h2>${t.label.toUpperCase()}!</h2>
+        <p>You're <b>${ordinal(w.place)}</b> to get ${t.label.toLowerCase()}.</p>
+        <p class="muted">${prize ? 'You win a prize — find the host! 🎁' : 'Keep going for the next tier!'}</p>
+        <button class="btn block">Yay!</button>
+      </div>`;
+      wrap.querySelector('button').onclick = () => wrap.remove();
+      document.body.appendChild(wrap);
+    }
+
+    let currentTab = 'card';
+    function showTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+      document.querySelectorAll('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
+      if (tab === 'photos') loadFeed();
+      if (tab === 'winners') {
+        $('#winBadge').classList.add('hidden');
+        seenWinners = Object.values(room.winners).reduce((n, l) => n + l.length, 0);
+      }
+    }
+
+    async function loadFeed() {
+      const items = await api('GET', `/api/rooms/${code}/feed`);
+      $('#feedEmpty').classList.toggle('hidden', items.length > 0);
+      $('#feed').innerHTML = items.map((it, i) => `
+        <figure data-i="${i}"><img src="${esc(it.photo)}" alt="" loading="lazy">
+          <figcaption><b>${esc(it.name)}</b>${esc(it.event)}</figcaption></figure>`).join('');
+      $('#feed').querySelectorAll('figure').forEach((f) => {
+        const it = items[f.dataset.i];
+        f.onclick = () => lightbox(it.photo, `<b>${esc(it.name)}</b> — ${esc(it.event)}`);
+      });
+    }
+
+    boot();
+  </script>
+</body>
+</html>
