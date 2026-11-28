@@ -37,7 +37,7 @@ npm test
 
 Environment variables: `PORT` (default 3000) and `DATA_DIR` (default `./data`, where the JSON database and the uploaded photos are stored).
 
-To let guests' phones reach it, deploy it to any Node host that has a persistent disk (Render, Fly.io, Railway, a VPS), or run it on a laptop on the venue Wi-Fi and share `http://<laptop-ip>:3000`. Phone cameras need HTTPS to be opened from a web page on some browsers. Uploading from the library works either way.
+To let guests' phones reach it, deploy it to any Node host that has a persistent disk (Render, Fly.io, Railway, a VPS), or run it on a laptop on the venue Wi-Fi and share `http://<laptop-ip>:3000`.
 
 ## Tech
 
