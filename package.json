@@ -1,0 +1,28 @@
+{
+  "name": "bingo",
+  "version": "1.0.0",
+  "description": "Photo event bingo: host lists events, guests snap photos to fill their cards.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tranjcs/bingo.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/tranjcs/bingo/issues"
+  },
+  "homepage": "https://github.com/tranjcs/bingo#readme",
+  "dependencies": {
+    "express": "^4.22.3",
+    "multer": "^2.5.0",
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

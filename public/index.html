@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Event Bingo</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="wrap">
+    <h1 class="brand">Event <span>Bingo</span></h1>
+    <p class="lede">Snap a photo of every moment on your card. First to a line wins.</p>
+
+    <section class="card">
+      <h2>Join a game</h2>
+      <form id="joinForm">
+        <label for="code">Room code</label>
+        <input id="code" class="code-input" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="ABC123" required>
+        <button class="btn block" type="submit">Join</button>
+        <p class="error" id="joinErr"></p>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Host a game</h2>
+      <form id="hostForm">
+        <label for="title">Event name</label>
+        <input id="title" type="text" maxlength="80" placeholder="Sam &amp; Alex's Wedding">
+
+        <div class="row">
+          <div>
+            <label for="size">Card size</label>
+            <select id="size">
+              <option value="5" selected>5 × 5 (classic)</option>
+              <option value="4">4 × 4</option>
+              <option value="3">3 × 3 (quick)</option>
+            </select>
+          </div>
+          <div>
+            <label for="prizes">Prizes per category</label>
+            <input id="prizes" type="number" min="1" max="50" value="3">
+          </div>
+        </div>
+        <label class="check"><input id="free" type="checkbox" checked> Free square in the middle</label>
+
+        <label for="events">Events <small>— one per line. <span id="need"></span></small></label>
+        <textarea id="events" placeholder="Someone cries during the speeches&#10;Best man forgets a name&#10;Kids on the dance floor&#10;…"></textarea>
+        <p class="muted" style="margin:6px 0 0;font-size:.85rem">
+          Add more than you need and every guest gets a different mix.
+          <a href="#" id="sample">Fill with sample party events</a>
+        </p>
+
+        <button class="btn block" type="submit">Create room</button>
+        <p class="error" id="hostErr"></p>
+      </form>
+    </section>
+
+    <section class="card" id="myRooms" hidden>
+      <h2>Rooms you host</h2>
+      <ul id="roomList"></ul>
+    </section>
+  </main>
+
+  <script src="/common.js"></script>
+  <script>
+    const SAMPLE = [
+      'Someone gives a toast', 'A group selfie', 'Someone dancing alone', 'A spilled drink', 'Someone on their phone',
+      'Matching outfits', 'A baby or toddler', 'A dog', 'Someone wearing a hat', 'A high-five', 'Someone laughing hard',
+      'Cake cutting', 'A hug', 'Someone wearing sunglasses indoors', 'Conga line', 'A sleeping guest', 'Someone in red shoes',
+      'A candle', 'Flowers in someone’s hair', 'Someone singing', 'A thumbs up', 'Someone taking a photo of food',
+      'A bow tie', 'Two people with the same name', 'Someone doing the robot', 'A glass clink', 'A happy tear',
+      'A photo bomb', 'Someone eating dessert first', 'The host on the dance floor',
+    ];
+    const params = new URLSearchParams(location.search);
+    if (params.get('code')) $('#code').value = params.get('code');
+
+    $('#joinForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const code = $('#code').value.trim().toUpperCase();
+      $('#joinErr').textContent = '';
+      try {
+        await api('GET', `/api/rooms/${code}`);
+        location.href = `/r/${code}`;
+      } catch (err) { $('#joinErr').textContent = err.message; }
+    };
+
+    function events() { return $('#events').value.split('\n').map((s) => s.trim()).filter(Boolean); }
+    function updateNeed() {
+      const n = Number($('#size').value);
+      const need = n * n - ($('#free').checked && n % 2 ? 1 : 0);
+      const have = new Set(events().map((s) => s.toLowerCase())).size;
+      $('#need').textContent = `${have} / ${need} needed`;
+      $('#need').style.color = have >= need ? 'var(--ok)' : '';
+    }
+    ['input', 'change'].forEach((ev) => $('#hostForm').addEventListener(ev, updateNeed));
+    $('#size').onchange = () => { $('#free').disabled = $('#size').value === '4'; updateNeed(); };
+    $('#sample').onclick = (e) => { e.preventDefault(); $('#events').value = SAMPLE.join('\n'); updateNeed(); };
+    updateNeed();
+
+    $('#hostForm').onsubmit = async (e) => {
+      e.preventDefault();
+      $('#hostErr').textContent = '';
+      try {
+        const r = await api('POST', '/api/rooms', {
+          title: $('#title').value,
+          size: Number($('#size').value),
+          freeCenter: $('#free').checked,
+          prizesPerTier: Number($('#prizes').value),
+          events: events(),
+        });
+        const hosted = store('hosted') || {};
+        hosted[r.code] = { key: r.hostKey, title: $('#title').value || 'Event Bingo', at: Date.now() };
+        store('hosted', hosted);
+        location.href = `/host/${r.code}`;
+      } catch (err) { $('#hostErr').textContent = err.message; }
+    };
+
+    const hosted = store('hosted') || {};
+    const codes = Object.keys(hosted).sort((a, b) => hosted[b].at - hosted[a].at);
+    if (codes.length) {
+      $('#myRooms').hidden = false;
+      $('#roomList').innerHTML = codes.map((c) =>
+        `<li><a href="/host/${c}">${esc(hosted[c].title)}</a> <span class="muted">· ${c}</span></li>`).join('');
+    }
+  </script>
+</body>
+</html>
